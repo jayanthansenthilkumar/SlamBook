@@ -1,18 +1,14 @@
 <?php
-
 function ensureCsrfToken(): string
 {
     if (session_status() !== PHP_SESSION_ACTIVE) {
         session_start();
     }
-
     if (empty($_SESSION['csrfToken'])) {
         $_SESSION['csrfToken'] = bin2hex(random_bytes(32));
     }
-
     return $_SESSION['csrfToken'];
 }
-
 function getCsrfToken(): string
 {
     return ensureCsrfToken();

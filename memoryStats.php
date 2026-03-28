@@ -21,7 +21,7 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
 </head>
 <body>
   <div class="dashboard-shell">
-    <aside class="dashboard-sidebar">
+    <aside id="adminSidebar" class="dashboard-sidebar">
       <div class="sidebar-brand">
         <p class="eyebrow">Slam Book</p>
         <h2>Admin Desk</h2>
@@ -39,8 +39,11 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
       </div>
     </aside>
 
+    <button id="sidebarBackdrop" class="dashboard-sidebar-backdrop" type="button" aria-label="Close menu"></button>
+
     <div class="dashboard-main">
       <header class="dashboard-header">
+        <button id="sidebarToggleBtn" class="sidebar-toggle-btn" type="button" aria-controls="adminSidebar" aria-expanded="false">Menu</button>
         <div>
           <p class="eyebrow">Admin Dashboard</p>
           <h1>Memory Stats</h1>

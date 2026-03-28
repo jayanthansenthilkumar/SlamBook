@@ -11,6 +11,62 @@ function parseDateSafe(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+function getCsrfToken() {
+  const tokenMeta = document.querySelector('meta[name="csrfToken"]');
+  return tokenMeta ? tokenMeta.getAttribute("content") || "" : "";
+}
+
+function initDashboardSidebar() {
+  const dashboardShell = document.querySelector(".dashboard-shell");
+  const dashboardSidebar = document.querySelector(".dashboard-sidebar");
+  const sidebarToggleBtn = document.getElementById("sidebarToggleBtn");
+  const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+
+  if (!dashboardShell || !dashboardSidebar || !sidebarToggleBtn || !sidebarBackdrop) {
+    return;
+  }
+
+  const mobileMediaQuery = window.matchMedia("(max-width: 760px)");
+
+  function setSidebarOpen(isOpen) {
+    dashboardShell.classList.toggle("sidebarOpen", isOpen);
+    document.body.classList.toggle("sidebarOpen", isOpen);
+    sidebarToggleBtn.setAttribute("aria-expanded", String(isOpen));
+  }
+
+  function closeSidebarIfMobile() {
+    if (!mobileMediaQuery.matches) {
+      return;
+    }
+    setSidebarOpen(false);
+  }
+
+  sidebarToggleBtn.addEventListener("click", () => {
+    const shouldOpen = !dashboardShell.classList.contains("sidebarOpen");
+    setSidebarOpen(shouldOpen);
+  });
+
+  sidebarBackdrop.addEventListener("click", () => {
+    setSidebarOpen(false);
+  });
+
+  dashboardSidebar.querySelectorAll(".sidebar-link").forEach((link) => {
+    link.addEventListener("click", closeSidebarIfMobile);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      setSidebarOpen(false);
+    }
+  });
+
+  mobileMediaQuery.addEventListener("change", (event) => {
+    if (!event.matches) {
+      setSidebarOpen(false);
+    }
+  });
+}
+
 function initWriterPage() {
   const form = document.getElementById("slamForm");
   const feedback = document.getElementById("formFeedback");
@@ -28,6 +84,7 @@ function initWriterPage() {
 
     const formData = new FormData(form);
     formData.append("action", "submit_memory");
+    formData.append("csrfToken", getCsrfToken());
 
     feedback.textContent = "Saving memory...";
 
@@ -89,6 +146,7 @@ function initAdminLoginPage() {
         action: "admin_login",
         userName,
         password,
+        csrfToken: getCsrfToken(),
       },
       success: (response) => {
         if (!response.success) {
@@ -114,13 +172,11 @@ function initAdminDashboardPage() {
   const statsBar = document.getElementById("statsBar");
   const searchInput = document.getElementById("searchInput");
   const filterRole = document.getElementById("filterRole");
-  const clearAllBtn = document.getElementById("clearAll");
   const logoutBtn = document.getElementById("logoutBtn");
   const userMenuBtn = document.getElementById("userMenuBtn");
   const userDropdown = document.getElementById("userDropdown");
   const writerModal = document.getElementById("writerModal");
   const modalCloseBtn = document.getElementById("modalCloseBtn");
-  const modalDeleteBtn = document.getElementById("modalDeleteBtn");
   const modalWriterImage = document.getElementById("modalWriterImage");
   const modalWriterName = document.getElementById("modalWriterName");
   const modalWriterSub = document.getElementById("modalWriterSub");
@@ -144,15 +200,19 @@ function initAdminDashboardPage() {
   const countThisMonth = document.getElementById("countThisMonth");
   const roleDistributionChart = document.getElementById("roleDistributionChart");
   const monthlyTrendChart = document.getElementById("monthlyTrendChart");
+  const paginationPrev = document.getElementById("paginationPrev");
+  const paginationNext = document.getElementById("paginationNext");
+  const paginationInfo = document.getElementById("paginationInfo");
 
   const isAdminPage = !!(logoutBtn || welcomeAdminName || statsBar || entriesList || roleDistributionChart || monthlyTrendChart);
   if (!isAdminPage) {
     return;
   }
 
-  let selectedMemoryId = null;
   let roleDistributionChartInstance = null;
   let monthlyTrendChartInstance = null;
+  let currentPage = 1;
+  const pageSize = 12;
 
   if (welcomeAdminName) {
     const adminNameNode = document.querySelector(".user-meta strong");
@@ -167,7 +227,6 @@ function initAdminDashboardPage() {
     writerModal.classList.add("hidden");
     writerModal.setAttribute("aria-hidden", "true");
     document.body.classList.remove("modalOpen");
-    selectedMemoryId = null;
   }
 
   function openWriterModal(entry) {
@@ -189,7 +248,6 @@ function initAdminDashboardPage() {
       return;
     }
 
-    selectedMemoryId = entry.memoryId;
     modalWriterName.textContent = escapeText(entry.name);
     modalWriterSub.textContent = `${escapeText(entry.relation)} | Batch ${escapeText(entry.batch)}`;
     modalDateOfBirth.textContent = escapeText(entry.dateOfBirth);
@@ -234,55 +292,29 @@ function initAdminDashboardPage() {
     });
   }
 
-  function buildStatPills(entries) {
+  function buildStatPillsFromStats(stats) {
     if (!statsBar) {
       return;
     }
 
-    const counts = entries.reduce(
-      (acc, item) => {
-        acc.total += 1;
-        const role = item.relation || "Other";
-        acc.roles[role] = (acc.roles[role] || 0) + 1;
-        return acc;
-      },
-      { total: 0, roles: {} }
-    );
+    const total = Number(stats && stats.total ? stats.total : 0);
+    const roleCounts = (stats && stats.roleCounts) || {};
 
-    const fragments = [`<span class="stat-pill">Total: ${counts.total}</span>`];
-    Object.keys(counts.roles)
+    const fragments = [`<span class="stat-pill">Total: ${total}</span>`];
+    Object.keys(roleCounts)
       .sort()
       .forEach((role) => {
-        fragments.push(`<span class="stat-pill">${role}: ${counts.roles[role]}</span>`);
+        fragments.push(`<span class="stat-pill">${role}: ${Number(roleCounts[role] || 0)}</span>`);
       });
 
     statsBar.innerHTML = fragments.join("");
   }
 
-  function getMonthlyTrend(entries) {
-    const labels = [];
-    const counts = [];
-    const now = new Date();
-
-    for (let i = 5; i >= 0; i -= 1) {
-      const monthDate = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const label = monthDate.toLocaleString("en-US", { month: "short" });
-      labels.push(label);
-
-      const count = entries.filter((entry) => {
-        const createdAt = parseDateSafe(entry.createdAt);
-        if (!createdAt) {
-          return false;
-        }
-        return createdAt.getMonth() === monthDate.getMonth() && createdAt.getFullYear() === monthDate.getFullYear();
-      }).length;
-      counts.push(count);
+  function renderChartsFromStats(stats) {
+    if (!roleDistributionChart && !monthlyTrendChart) {
+      return;
     }
 
-    return { labels, counts };
-  }
-
-  function renderCharts(entries) {
     if (typeof Chart === "undefined") {
       if (statsBar) {
         statsBar.innerHTML = '<span class="stat-pill">Chart library could not load.</span>';
@@ -290,11 +322,12 @@ function initAdminDashboardPage() {
       return;
     }
 
-    const friendCount = entries.filter((entry) => normalizeRole(entry.relation) === "friend").length;
-    const juniorCount = entries.filter((entry) => normalizeRole(entry.relation) === "junior").length;
-    const classmateCount = entries.filter((entry) => normalizeRole(entry.relation) === "classmate").length;
-    const colleagueCount = entries.filter((entry) => normalizeRole(entry.relation) === "colleague").length;
-    const facultyCount = entries.filter((entry) => normalizeRole(entry.relation) === "faculty").length;
+    const roleCounts = (stats && stats.roleCounts) || {};
+    const friendCount = Number(roleCounts.Friend || 0);
+    const juniorCount = Number(roleCounts.Junior || 0);
+    const classmateCount = Number(roleCounts.Classmate || 0);
+    const colleagueCount = Number(roleCounts.Colleague || 0);
+    const facultyCount = Number(roleCounts.Faculty || 0);
 
     if (roleDistributionChart) {
       if (roleDistributionChartInstance) {
@@ -329,7 +362,7 @@ function initAdminDashboardPage() {
         monthlyTrendChartInstance.destroy();
       }
 
-      const monthlyTrend = getMonthlyTrend(entries);
+      const monthlyTrend = (stats && stats.monthlyTrend) || { labels: [], counts: [] };
 
       monthlyTrendChartInstance = new Chart(monthlyTrendChart, {
         type: "bar",
@@ -364,22 +397,15 @@ function initAdminDashboardPage() {
     }
   }
 
-  function updateDashboardCounters(entries) {
-    const total = entries.length;
-    const friend = entries.filter((entry) => normalizeRole(entry.relation) === "friend").length;
-    const junior = entries.filter((entry) => normalizeRole(entry.relation) === "junior").length;
-    const classmate = entries.filter((entry) => normalizeRole(entry.relation) === "classmate").length;
-    const colleague = entries.filter((entry) => normalizeRole(entry.relation) === "colleague").length;
-    const faculty = entries.filter((entry) => normalizeRole(entry.relation) === "faculty").length;
-
-    const now = new Date();
-    const thisMonth = entries.filter((entry) => {
-      const createdAt = parseDateSafe(entry.createdAt);
-      if (!createdAt) {
-        return false;
-      }
-      return createdAt.getMonth() === now.getMonth() && createdAt.getFullYear() === now.getFullYear();
-    }).length;
+  function updateDashboardCountersFromStats(stats) {
+    const total = Number(stats && stats.total ? stats.total : 0);
+    const roleCounts = (stats && stats.roleCounts) || {};
+    const friend = Number(roleCounts.Friend || 0);
+    const junior = Number(roleCounts.Junior || 0);
+    const classmate = Number(roleCounts.Classmate || 0);
+    const colleague = Number(roleCounts.Colleague || 0);
+    const faculty = Number(roleCounts.Faculty || 0);
+    const thisMonth = Number(stats && stats.thisMonth ? stats.thisMonth : 0);
 
     if (welcomeTotalCount) welcomeTotalCount.textContent = String(total);
     if (countTotal) countTotal.textContent = String(total);
@@ -401,9 +427,6 @@ function initAdminDashboardPage() {
 
   function renderEntries(entries) {
     const safeEntries = Array.isArray(entries) ? entries : [];
-    buildStatPills(safeEntries);
-    updateDashboardCounters(safeEntries);
-    renderCharts(safeEntries);
 
     if (!entriesList || !entryTemplate) {
       return;
@@ -450,9 +473,22 @@ function initAdminDashboardPage() {
     });
   }
 
+  function updatePagination(pagination) {
+    if (!paginationPrev || !paginationNext || !paginationInfo) {
+      return;
+    }
+
+    const page = Number(pagination && pagination.page ? pagination.page : 1);
+    const totalPages = Number(pagination && pagination.totalPages ? pagination.totalPages : 1);
+    paginationInfo.textContent = `Page ${page} of ${totalPages}`;
+    paginationPrev.disabled = !(pagination && pagination.hasPrev);
+    paginationNext.disabled = !(pagination && pagination.hasNext);
+  }
+
   function fetchMemories() {
     const searchValue = searchInput ? searchInput.value.trim() : "";
     const filterRoleValue = filterRole ? filterRole.value : "All";
+    const activePage = entriesList ? currentPage : 1;
 
     $.ajax({
       url: "slamBackend.php",
@@ -462,6 +498,8 @@ function initAdminDashboardPage() {
         action: "fetch_memories",
         searchValue,
         filterRole: filterRoleValue,
+        page: activePage,
+        pageSize,
       },
       success: (response) => {
         if (!response.success) {
@@ -469,8 +507,20 @@ function initAdminDashboardPage() {
           return;
         }
 
-        const memories = response.data && Array.isArray(response.data.memories) ? response.data.memories : [];
+        const responseData = response.data || {};
+        const memories = Array.isArray(responseData.memories) ? responseData.memories : [];
+        const stats = responseData.stats || { total: 0, roleCounts: {}, thisMonth: 0, monthlyTrend: { labels: [], counts: [] } };
+        const pagination = responseData.pagination || null;
+
+        if (pagination && pagination.page) {
+          currentPage = Number(pagination.page) || 1;
+        }
+
+        buildStatPillsFromStats(stats);
+        updateDashboardCountersFromStats(stats);
+        renderChartsFromStats(stats);
         renderEntries(memories);
+        updatePagination(pagination);
       },
       error: (xhr) => {
         if (xhr.status === 401) {
@@ -482,39 +532,35 @@ function initAdminDashboardPage() {
     });
   }
 
-  function deleteMemory(memoryId) {
-    $.ajax({
-      url: "slamBackend.php",
-      type: "POST",
-      dataType: "json",
-      data: {
-        action: "delete_memory",
-        memoryId,
-      },
-      success: (response) => {
-        if (!response.success) {
-          window.alert(response.message || "Failed to delete memory.");
-          return;
-        }
-        closeWriterModal();
-        fetchMemories();
-      },
-      error: (xhr) => {
-        if (xhr.status === 401) {
-          window.location.href = "adminLogin.php";
-          return;
-        }
-        window.alert("Unable to delete memory right now.");
-      },
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      currentPage = 1;
+      fetchMemories();
     });
   }
 
-  if (searchInput) {
-    searchInput.addEventListener("input", fetchMemories);
+  if (filterRole) {
+    filterRole.addEventListener("change", () => {
+      currentPage = 1;
+      fetchMemories();
+    });
   }
 
-  if (filterRole) {
-    filterRole.addEventListener("change", fetchMemories);
+  if (paginationPrev) {
+    paginationPrev.addEventListener("click", () => {
+      if (currentPage <= 1) {
+        return;
+      }
+      currentPage -= 1;
+      fetchMemories();
+    });
+  }
+
+  if (paginationNext) {
+    paginationNext.addEventListener("click", () => {
+      currentPage += 1;
+      fetchMemories();
+    });
   }
 
   if (modalCloseBtn) {
@@ -529,56 +575,11 @@ function initAdminDashboardPage() {
     });
   }
 
-  if (modalDeleteBtn) {
-    modalDeleteBtn.addEventListener("click", () => {
-      if (!selectedMemoryId) {
-        return;
-      }
-      const allowed = window.confirm("Delete this memory? This cannot be undone.");
-      if (!allowed) {
-        return;
-      }
-      deleteMemory(selectedMemoryId);
-    });
-  }
-
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       closeWriterModal();
     }
   });
-
-  if (clearAllBtn) {
-    clearAllBtn.addEventListener("click", () => {
-      const allowed = window.confirm("Remove all slam entries? This cannot be undone.");
-      if (!allowed) {
-        return;
-      }
-
-      $.ajax({
-        url: "slamBackend.php",
-        type: "POST",
-        dataType: "json",
-        data: {
-          action: "clear_memories",
-        },
-        success: (response) => {
-          if (!response.success) {
-            window.alert(response.message || "Failed to clear memories.");
-            return;
-          }
-          fetchMemories();
-        },
-        error: (xhr) => {
-          if (xhr.status === 401) {
-            window.location.href = "adminLogin.php";
-            return;
-          }
-          window.alert("Unable to clear memories right now.");
-        },
-      });
-    });
-  }
 
   if (logoutBtn) {
     logoutBtn.addEventListener("click", () => {
@@ -588,6 +589,7 @@ function initAdminDashboardPage() {
         dataType: "json",
         data: {
           action: "admin_logout",
+          csrfToken: getCsrfToken(),
         },
         complete: () => {
           window.location.href = "adminLogin.php";
@@ -600,6 +602,7 @@ function initAdminDashboardPage() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initDashboardSidebar();
   initWriterPage();
   initAdminLoginPage();
   initAdminDashboardPage();

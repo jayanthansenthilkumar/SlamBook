@@ -21,7 +21,7 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
 </head>
 <body>
   <div class="dashboard-shell">
-    <aside class="dashboard-sidebar">
+    <aside id="adminSidebar" class="dashboard-sidebar">
       <div class="sidebar-brand">
         <p class="eyebrow">Slam Book</p>
         <h2>Admin Desk</h2>
@@ -39,8 +39,11 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
       </div>
     </aside>
 
+    <button id="sidebarBackdrop" class="dashboard-sidebar-backdrop" type="button" aria-label="Close menu"></button>
+
     <div class="dashboard-main">
       <header class="dashboard-header">
+        <button id="sidebarToggleBtn" class="sidebar-toggle-btn" type="button" aria-controls="adminSidebar" aria-expanded="false">Menu</button>
         <div>
           <p class="eyebrow">Admin Dashboard</p>
           <h1>Response Reader</h1>
@@ -91,13 +94,15 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
               </select>
             </label>
 
-            <div class="admin-buttons">
-              <button id="clearAll" class="danger" type="button">Clear All</button>
-            </div>
           </div>
 
           <div class="stats" id="statsBar"></div>
           <div id="entriesList" class="entries-list"></div>
+          <div class="paginationBar">
+            <button id="paginationPrev" class="ghost" type="button">Previous</button>
+            <span id="paginationInfo" class="paginationInfo">Page 1 of 1</span>
+            <button id="paginationNext" class="ghost" type="button">Next</button>
+          </div>
         </section>
       </main>
     </div>
@@ -140,9 +145,6 @@ if (!isset($_SESSION['adminId']) || !isset($_SESSION['adminUserName'])) {
         <p class="entry-line"><strong>Contact:</strong> <span id="modalContact"></span></p>
       </div>
 
-      <div class="modal-actions">
-        <button id="modalDeleteBtn" class="danger" type="button">Delete</button>
-      </div>
     </div>
   </div>
 

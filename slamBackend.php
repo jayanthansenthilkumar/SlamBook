@@ -142,7 +142,7 @@ $action = $_POST['action'] ?? $_GET['action'] ?? '';
 $requestMethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $validRelationTypes = ['Friend', 'Junior', 'Classmate', 'Colleague', 'Faculty'];
 
-$csrfProtectedActions = ['admin_login', 'admin_logout', 'submit_memory', 'delete_memory', 'clear_memories'];
+$csrfProtectedActions = ['admin_login', 'admin_logout', 'submit_memory'];
 if ($requestMethod === 'POST' && in_array($action, $csrfProtectedActions, true)) {
 	requireCsrfTokenJson();
 }
@@ -230,6 +230,10 @@ switch ($action) {
 			respondJson(false, 'All writer fields are mandatory.', [], 422);
 		}
 
+		if (!in_array($relationType, $validRelationTypes, true)) {
+			respondJson(false, 'Invalid relation type selected.', [], 422);
+		}
+
 		$dateCheck = DateTime::createFromFormat('Y-m-d', $dateOfBirth);
 		if (!$dateCheck || $dateCheck->format('Y-m-d') !== $dateOfBirth) {
 			respondJson(false, 'Invalid date of birth format.', [], 422);
@@ -282,37 +286,45 @@ switch ($action) {
 
 		$searchValue = sanitizeText($_GET['searchValue'] ?? $_POST['searchValue'] ?? '');
 		$filterRole = sanitizeText($_GET['filterRole'] ?? $_POST['filterRole'] ?? 'All');
-
-		$sql = 'SELECT memoryId, writerName, relationType, dateOfBirth, photoPath, nickName, firstImpression, favoriteMemory, learnedThing, futureMessage, contactInfo, batchYear, createdAt FROM slamMemories WHERE 1=1';
-		$types = '';
-		$params = [];
-
-		if ($filterRole !== '' && $filterRole !== 'All') {
-			$sql .= ' AND relationType = ?';
-			$types .= 's';
-			$params[] = $filterRole;
+		if ($filterRole !== 'All' && !in_array($filterRole, $validRelationTypes, true)) {
+			respondJson(false, 'Invalid filter role selected.', [], 422);
 		}
 
-		if ($searchValue !== '') {
-			$sql .= ' AND (writerName LIKE ? OR relationType LIKE ? OR nickName LIKE ? OR firstImpression LIKE ? OR favoriteMemory LIKE ? OR learnedThing LIKE ? OR futureMessage LIKE ? OR contactInfo LIKE ? OR batchYear LIKE ? OR dateOfBirth LIKE ?)';
-			$searchParam = '%' . $searchValue . '%';
-			$types .= 'ssssssssss';
-			for ($i = 0; $i < 10; $i++) {
-				$params[] = $searchParam;
-			}
-		}
+		$page = (int)($_GET['page'] ?? $_POST['page'] ?? 1);
+		$pageSize = (int)($_GET['pageSize'] ?? $_POST['pageSize'] ?? 12);
+		$page = max($page, 1);
+		$pageSize = max($pageSize, 1);
+		$pageSize = min($pageSize, 50);
 
-		$sql .= ' ORDER BY createdAt DESC';
+		[$whereClause, $types, $params] = buildMemoryFilterClause($filterRole, $searchValue);
 
-		$stmt = mysqli_prepare($conn, $sql);
-		if ($types !== '') {
-			mysqli_stmt_bind_param($stmt, $types, ...$params);
+		$countSql = 'SELECT COUNT(*) AS totalCount FROM slamMemories' . $whereClause;
+		$countStmt = mysqli_prepare($conn, $countSql);
+		bindParamsDynamic($countStmt, $types, $params);
+		mysqli_stmt_execute($countStmt);
+		$countResult = mysqli_stmt_get_result($countStmt);
+		$totalCountRow = mysqli_fetch_assoc($countResult);
+		mysqli_stmt_close($countStmt);
+		$totalCount = (int)($totalCountRow['totalCount'] ?? 0);
+
+		$totalPages = (int)max(1, (int)ceil($totalCount / $pageSize));
+		if ($page > $totalPages) {
+			$page = $totalPages;
 		}
-		mysqli_stmt_execute($stmt);
-		$result = mysqli_stmt_get_result($stmt);
+		$offset = ($page - 1) * $pageSize;
+
+		$listSql = 'SELECT memoryId, writerName, relationType, dateOfBirth, photoPath, nickName, firstImpression, favoriteMemory, learnedThing, futureMessage, contactInfo, batchYear, createdAt FROM slamMemories' . $whereClause . ' ORDER BY createdAt DESC LIMIT ? OFFSET ?';
+		$listStmt = mysqli_prepare($conn, $listSql);
+		$listTypes = $types . 'ii';
+		$listParams = $params;
+		$listParams[] = $pageSize;
+		$listParams[] = $offset;
+		bindParamsDynamic($listStmt, $listTypes, $listParams);
+		mysqli_stmt_execute($listStmt);
+		$listResult = mysqli_stmt_get_result($listStmt);
 
 		$memories = [];
-		while ($row = mysqli_fetch_assoc($result)) {
+		while ($row = mysqli_fetch_assoc($listResult)) {
 			$memories[] = [
 				'memoryId' => (int)$row['memoryId'],
 				'name' => $row['writerName'],
@@ -329,72 +341,83 @@ switch ($action) {
 				'createdAt' => $row['createdAt']
 			];
 		}
-		mysqli_stmt_close($stmt);
+		mysqli_stmt_close($listStmt);
+
+		$statsSql = 'SELECT
+			COUNT(*) AS totalCount,
+			SUM(CASE WHEN relationType = "Friend" THEN 1 ELSE 0 END) AS friendCount,
+			SUM(CASE WHEN relationType = "Junior" THEN 1 ELSE 0 END) AS juniorCount,
+			SUM(CASE WHEN relationType = "Classmate" THEN 1 ELSE 0 END) AS classmateCount,
+			SUM(CASE WHEN relationType = "Colleague" THEN 1 ELSE 0 END) AS colleagueCount,
+			SUM(CASE WHEN relationType = "Faculty" THEN 1 ELSE 0 END) AS facultyCount,
+			SUM(CASE WHEN YEAR(createdAt) = YEAR(CURRENT_DATE()) AND MONTH(createdAt) = MONTH(CURRENT_DATE()) THEN 1 ELSE 0 END) AS thisMonthCount
+		FROM slamMemories' . $whereClause;
+
+		$statsStmt = mysqli_prepare($conn, $statsSql);
+		bindParamsDynamic($statsStmt, $types, $params);
+		mysqli_stmt_execute($statsStmt);
+		$statsResult = mysqli_stmt_get_result($statsStmt);
+		$statsRow = mysqli_fetch_assoc($statsResult) ?: [];
+		mysqli_stmt_close($statsStmt);
+
+		$monthlyLabels = [];
+		for ($i = 5; $i >= 0; $i--) {
+			$monthlyLabels[] = date('Y-m', strtotime('-' . $i . ' month'));
+		}
+		$monthlyTrendMap = buildMonthlyTrendMap($monthlyLabels);
+
+		$monthlySql = 'SELECT DATE_FORMAT(createdAt, "%Y-%m") AS monthKey, COUNT(*) AS monthCount FROM slamMemories' . $whereClause . ' AND createdAt >= DATE_SUB(DATE_FORMAT(CURRENT_DATE(), "%Y-%m-01"), INTERVAL 5 MONTH) GROUP BY DATE_FORMAT(createdAt, "%Y-%m")';
+		$monthlyStmt = mysqli_prepare($conn, $monthlySql);
+		bindParamsDynamic($monthlyStmt, $types, $params);
+		mysqli_stmt_execute($monthlyStmt);
+		$monthlyResult = mysqli_stmt_get_result($monthlyStmt);
+		while ($row = mysqli_fetch_assoc($monthlyResult)) {
+			$key = $row['monthKey'];
+			if (isset($monthlyTrendMap[$key])) {
+				$monthlyTrendMap[$key] = (int)$row['monthCount'];
+			}
+		}
+		mysqli_stmt_close($monthlyStmt);
+
+		$monthlyTrendLabels = [];
+		$monthlyTrendCounts = [];
+		foreach ($monthlyLabels as $label) {
+			$monthlyTrendLabels[] = date('M', strtotime($label . '-01'));
+			$monthlyTrendCounts[] = $monthlyTrendMap[$label] ?? 0;
+		}
 
 		respondJson(true, 'Memories fetched successfully.', [
-			'memories' => $memories
+			'memories' => $memories,
+			'pagination' => [
+				'page' => $page,
+				'pageSize' => $pageSize,
+				'totalCount' => $totalCount,
+				'totalPages' => $totalPages,
+				'hasPrev' => $page > 1,
+				'hasNext' => $page < $totalPages
+			],
+			'stats' => [
+				'total' => (int)($statsRow['totalCount'] ?? 0),
+				'thisMonth' => (int)($statsRow['thisMonthCount'] ?? 0),
+				'roleCounts' => [
+					'Friend' => (int)($statsRow['friendCount'] ?? 0),
+					'Junior' => (int)($statsRow['juniorCount'] ?? 0),
+					'Classmate' => (int)($statsRow['classmateCount'] ?? 0),
+					'Colleague' => (int)($statsRow['colleagueCount'] ?? 0),
+					'Faculty' => (int)($statsRow['facultyCount'] ?? 0)
+				],
+				'monthlyTrend' => [
+					'labels' => $monthlyTrendLabels,
+					'counts' => $monthlyTrendCounts
+				]
+			]
 		]);
 		break;
 
 	case 'delete_memory':
-		requireAdminSessionJson();
-
-		$memoryId = (int)($_POST['memoryId'] ?? 0);
-		if ($memoryId <= 0) {
-			respondJson(false, 'Invalid memory ID.', [], 422);
-		}
-
-		$photoStmt = mysqli_prepare($conn, 'SELECT photoPath FROM slamMemories WHERE memoryId = ? LIMIT 1');
-		mysqli_stmt_bind_param($photoStmt, 'i', $memoryId);
-		mysqli_stmt_execute($photoStmt);
-		$photoResult = mysqli_stmt_get_result($photoStmt);
-		$memoryRow = mysqli_fetch_assoc($photoResult);
-		mysqli_stmt_close($photoStmt);
-
-		if (!$memoryRow) {
-			respondJson(false, 'Memory not found.', [], 404);
-		}
-
-		$deleteStmt = mysqli_prepare($conn, 'DELETE FROM slamMemories WHERE memoryId = ?');
-		mysqli_stmt_bind_param($deleteStmt, 'i', $memoryId);
-		$deleted = mysqli_stmt_execute($deleteStmt);
-		mysqli_stmt_close($deleteStmt);
-
-		if (!$deleted) {
-			respondJson(false, 'Failed to delete memory.', [], 500);
-		}
-
-		$photoPath = $memoryRow['photoPath'];
-		if ($photoPath !== '' && file_exists($photoPath)) {
-			@unlink($photoPath);
-		}
-
-		respondJson(true, 'Memory deleted successfully.');
-		break;
-
 	case 'clear_memories':
 		requireAdminSessionJson();
-
-		$photoQuery = mysqli_query($conn, 'SELECT photoPath FROM slamMemories');
-		$photoPaths = [];
-		while ($row = mysqli_fetch_assoc($photoQuery)) {
-			if (!empty($row['photoPath'])) {
-				$photoPaths[] = $row['photoPath'];
-			}
-		}
-
-		$deleteAll = mysqli_query($conn, 'DELETE FROM slamMemories');
-		if (!$deleteAll) {
-			respondJson(false, 'Failed to clear memories.', [], 500);
-		}
-
-		foreach ($photoPaths as $photoPath) {
-			if (file_exists($photoPath)) {
-				@unlink($photoPath);
-			}
-		}
-
-		respondJson(true, 'All memories cleared successfully.');
+		respondJson(false, 'Delete options are disabled for this project.', [], 403);
 		break;
 
 	default:
